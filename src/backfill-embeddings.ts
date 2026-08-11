@@ -1,6 +1,6 @@
 /**
- * Backfill script: read land_updated_listings, embed the description field via Vertex AI,
- * and upsert into land_updated_listings_embeddings. Run with: npm run backfill:ts
+ * Backfill script: read redfin_updated_listings, embed the description field via Vertex AI,
+ * and upsert into redfin_updated_listings_embeddings. Run with: npm run backfill:ts
  *
  * Requires: DATABASE_URL, GOOGLE_CLOUD_PROJECT, GOOGLE_APPLICATION_CREDENTIALS (path to service account JSON).
  *
@@ -13,7 +13,7 @@ import { existsSync } from "fs";
 import { resolve } from "path";
 import { and, eq, gt, notExists, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { landUpdatedListings, landUpdatedListingsEmbeddings } from "./db/schema.js";
+import { redfinUpdatedListingEmbeddings, redfinUpdatedListings } from "./db/schema.js";
 import { DbSession } from "./db/session.js";
 import { getEmbedding } from "./embedding.js";
 
@@ -28,25 +28,22 @@ const reconnectEvery = Math.max(
   parseInt(process.env.RECONNECT_EVERY ?? String(DEFAULT_RECONNECT_EVERY), 10) || DEFAULT_RECONNECT_EVERY
 );
 
-function buildDescriptionText(description: string[] | null | undefined): string {
-  if (!description || !Array.isArray(description) || description.length === 0) {
-    return "";
-  }
-  return description.filter(Boolean).join("\n").trim();
+function buildDescriptionText(description: string | null | undefined): string {
+  return description?.trim() ?? "";
 }
 
 function listingHasNoEmbedding(db: NodePgDatabase) {
   return notExists(
     db
-      .select({ listingId: landUpdatedListingsEmbeddings.listingId })
-      .from(landUpdatedListingsEmbeddings)
-      .where(eq(landUpdatedListingsEmbeddings.listingId, landUpdatedListings.id))
+      .select({ listingId: redfinUpdatedListingEmbeddings.listingId })
+      .from(redfinUpdatedListingEmbeddings)
+      .where(eq(redfinUpdatedListingEmbeddings.listingId, redfinUpdatedListings.id))
   );
 }
 
 async function countListings(session: DbSession): Promise<number> {
   const [{ count }] = await session.withRetry((db) => {
-    const base = db.select({ count: sql<number>`count(*)::int` }).from(landUpdatedListings);
+    const base = db.select({ count: sql<number>`count(*)::int` }).from(redfinUpdatedListings);
     if (skipExisting) {
       return base.where(listingHasNoEmbedding(db));
     }
@@ -57,15 +54,15 @@ async function countListings(session: DbSession): Promise<number> {
 
 async function fetchBatch(session: DbSession, afterId: number) {
   return session.withRetry((db) => {
-    const conditions = [gt(landUpdatedListings.id, afterId)];
+    const conditions = [gt(redfinUpdatedListings.id, afterId)];
     if (skipExisting) {
       conditions.push(listingHasNoEmbedding(db));
     }
     return db
-      .select({ id: landUpdatedListings.id, description: landUpdatedListings.description })
-      .from(landUpdatedListings)
+      .select({ id: redfinUpdatedListings.id, description: redfinUpdatedListings.description })
+      .from(redfinUpdatedListings)
       .where(and(...conditions))
-      .orderBy(landUpdatedListings.id)
+      .orderBy(redfinUpdatedListings.id)
       .limit(BATCH_SIZE);
   });
 }
@@ -73,10 +70,10 @@ async function fetchBatch(session: DbSession, afterId: number) {
 async function upsertEmbedding(session: DbSession, listingId: number, embedding: number[]) {
   await session.withRetry((db) =>
     db
-      .insert(landUpdatedListingsEmbeddings)
+      .insert(redfinUpdatedListingEmbeddings)
       .values({ listingId, embedding })
       .onConflictDoUpdate({
-        target: landUpdatedListingsEmbeddings.listingId,
+        target: redfinUpdatedListingEmbeddings.listingId,
         set: { embedding, updatedAt: sql`now()` },
       })
   );
@@ -134,7 +131,7 @@ async function main() {
   let totalFailed = 0;
 
   console.log(
-    `Starting backfill: land_updated_listings -> land_updated_listings_embeddings (Vertex AI, 768d). ` +
+    `Starting backfill: redfin_updated_listings -> redfin_updated_listings_embeddings (Vertex AI, 768d). ` +
       `Remaining: ${totalRemaining}. Concurrency: ${CONCURRENCY}. ` +
       `Skip existing: ${skipExisting}. Reconnect every ${reconnectEvery} batches.`
   );
